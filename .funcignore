@@ -1,0 +1,14 @@
+.git*
+.venv
+__pycache__/
+*.pyc
+out/
+scratch/
+test_adversarial.py
+make_sample_input.py
+extract_stub.py
+run_sample.py
+sample_input.json
+*.pdf
+local.settings.json
+README.md

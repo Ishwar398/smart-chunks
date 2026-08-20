@@ -1,0 +1,16 @@
+{
+  "_comment": [
+    "Production overrides, merged over default.json when APP_ENV=production.",
+    "Managed identity is preferred here so no API key exists to leak."
+  ],
+  "azure_openai": {
+    "auth": {
+      "mode": "${AZURE_OPENAI_AUTH_MODE:-managed_identity}"
+    },
+    "max_retries": 5
+  },
+  "logging": {
+    "level": "INFO",
+    "log_chunk_preview": false
+  }
+}

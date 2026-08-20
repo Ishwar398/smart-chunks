@@ -1,0 +1,16 @@
+{
+  "_comment": [
+    "Local development overrides, merged over default.json when APP_ENV=local.",
+    "Still no secrets: set AZURE_OPENAI_API_KEY in local.settings.json instead."
+  ],
+  "azure_openai": {
+    "enabled": true
+  },
+  "chunking": {
+    "inline_context": "reference"
+  },
+  "logging": {
+    "level": "DEBUG",
+    "log_chunk_preview": true
+  }
+}

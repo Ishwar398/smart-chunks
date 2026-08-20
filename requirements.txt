@@ -1,0 +1,14 @@
+# Azure Functions host + bindings
+azure-functions>=1.21.0
+
+# Blob I/O for extraction input and chunk output
+azure-storage-blob>=12.20.0
+
+# Managed-identity auth for Azure OpenAI and Storage
+azure-identity>=1.17.0
+
+# Azure OpenAI client (question decontextualisation + parse audit)
+openai>=1.40.0
+
+# NOTE: the chunker core (qa_chunker/) is pure standard library. PyMuPDF is
+# only needed by the local stand-in extractor and is deliberately NOT shipped.

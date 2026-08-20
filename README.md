@@ -19,6 +19,10 @@ python run_sample.py sample_input.json --doc-id india_ref
 python test_adversarial.py
 ```
 
+```bash
+python test_service.py
+```
+
 ## Input contract
 
 The pipeline consumes your extractor's JSON:
@@ -139,10 +143,78 @@ them only need a paragraph of, and pushes every inlined chunk past the 1024-toke
 cap (flagged `OVERSIZED_AFTER_CONTEXT_INLINE`). Prefer `reference` unless your
 retrieval layer genuinely cannot do the join.
 
+## Q&A-only documents
+
+A document with no leading context takes the same code path: the context unit
+list comes back empty, `context_strategy` is `none`, and every chunk is exactly
+one Q&A pair. No context chunks, no `document_context`.
+
+Pairs are located from whatever structure the document actually uses, not from
+one assumed format. `detect_dialect` picks the marker family and validates it:
+
+| dialect | example |
+|---|---|
+| `question_word` | `Question 3.` / `### Question 3.` / `**Question 3.**` |
+| `q_number` | `Q3:` / `- Q3.` |
+| `q_colon` | `Q: ...` / `A: ...` |
+| `heading_question` | `### What is the capital of France?` — heading *is* the question |
+| `bare_number` | `3. ...` — weakest, requires explicit answer markers |
+
+A dialect qualifies only if its questions are followed by something answer-like:
+an `Answer.`-style marker, or failing that, simply prose. That second path is
+what makes marker-less documents parseable — plenty mark only their questions —
+and a table of contents still fails it, because its entries have nothing between
+them. `bare_number` is excluded from the prose path so a glossary of
+`1. Term - definition` entries is not mistaken for a Q&A set.
+
+When no answer marker is found, the answer is recovered from the prose following
+the question and the pair is flagged `answer_inferred_no_marker` rather than
+silently emitting an empty answer.
+
+Short documents are handled: the run-length rule that guards against false
+positives in long documents is relaxed below 40 lines, so a one- or two-pair
+document is not discarded.
+
+## Azure Function (queue trigger)
+
+```
+function_app.py        binding shim -- queue trigger, blob I/O
+qa_chunker/service.py  all the logic; no Azure imports, unit-tested without the host
+config/                layered JSON config + env resolution (see config/README.md)
+host.json              queue extension settings, 10-min timeout
+```
+
+Message contract on `chunking-jobs`:
+
+```json
+{"doc_id": "india_ref",
+ "source": {"container": "extractions", "name": "india_ref.json"}}
+```
+
+Inline payloads work too, for small documents — but queue messages cap at 64 KB,
+so the blob pointer is the realistic path. Optional per-message overrides:
+`output_container`, `output_prefix`, `inline_context`, `use_llm`.
+
+Outputs land in the `chunks` container as `<doc_id>.chunks.json` and
+`.chunks.jsonl`.
+
+**Failure policy.** A malformed message or unreadable payload raises `JobError`,
+which is logged and swallowed — retrying it five times against the same broken
+input just burns the dequeue count. Anything else (storage outage, a blob
+enqueued before its write committed, a transient API failure) propagates, so the
+host retries and eventually poisons the message.
+
+```bash
+func start
+```
+
 ## Enabling the LLM
 
-Set `OPENAI_API_KEY`. Model defaults to `gpt-5.4-mini`, override with
-`QA_CHUNKER_MODEL`. It is used in exactly two places:
+In the Function, Azure OpenAI is configured through `config/` — see
+[config/README.md](config/README.md). For the CLI, `OPENAI_API_KEY` still works
+and `QA_CHUNKER_MODEL` overrides the model.
+
+Either way it is used in exactly two places:
 
 1. **Question decontextualisation** — the load-bearing one. Retrieval here is
    question-to-question, so the question is the dominant signal, and
@@ -178,8 +250,11 @@ file if you want a single parse.
   back to a shape heuristic (runs of short unpunctuated lines) otherwise. The
   fallback is lossy: it once shredded a flattened table into four sections
   named after its cells.
-- The LLM path is written and wired but has never run against a live API — no
-  key was available. Every number in this README is from the deterministic
-  fallback.
+- The LLM path (both Azure OpenAI and plain OpenAI) is written and wired but has
+  never run against a live API — no credentials were available. Every number in
+  this README is from the deterministic fallback.
+- `function_app.py` has not been run under the Functions host. Its logic lives in
+  `qa_chunker/service.py` and is fully tested, but the bindings themselves,
+  the blob clients, and managed-identity auth are unverified.
 - `sample_input.json` is generated from a synthetic PDF and is unrealistically
   clean. Re-run against real extractor output before trusting any of this.

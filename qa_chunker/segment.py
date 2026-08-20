@@ -12,6 +12,7 @@ Two traps in real documents drive this design:
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 from .contracts import Line, QAPair
 
@@ -21,12 +22,44 @@ from .contracts import Line, QAPair
 MD_PREFIX = r"^\s{0,3}(?:#{1,6}\s+)?(?:>\s*)?(?:[-*+]\s+)?(?:\*{1,3}|_{1,3})?\s*"
 EMPHASIS = re.compile(r"^(?:\*{1,3}|_{1,3})|(?:\*{1,3}|_{1,3})$")
 
+# A dialect is a question-marker family plus how its answers are delimited.
+#
+# `needs_answer_marker` is the important field. Most dialects are validated by
+# checking that an answer marker sits between consecutive questions -- that is
+# what a table of contents lacks, and it is the main defence against parsing one
+# as a Q&A region. But some real documents mark the question and let the
+# following prose be the answer, with no marker at all. Those are validated by
+# checking that content exists between questions instead.
+@dataclass(frozen=True)
+class Dialect:
+    name: str
+    pattern: re.Pattern[str]
+    marker_answers: bool = True      # answers may be introduced by "Answer."
+    allow_markerless: bool = True    # prose alone may serve as the answer
+
+
 # Ordered by specificity. Bare numbering is last and weakest on purpose.
-Q_DIALECTS: list[tuple[str, re.Pattern[str]]] = [
-    ("question_word", re.compile(MD_PREFIX + r"Question\s*(\d+)\s*[.:)\-\u2013]\s*", re.IGNORECASE)),
-    ("q_number", re.compile(MD_PREFIX + r"Q\s*(\d+)\s*[.:)\-\u2013]\s*", re.IGNORECASE)),
-    ("q_colon", re.compile(MD_PREFIX + r"Q\s*[.:)\-\u2013]\s+", re.IGNORECASE)),
-    ("bare_number", re.compile(MD_PREFIX + r"(\d+)\s*[.)]\s+\S")),
+#
+# `allow_markerless` is what keeps the relaxed validation safe. An explicit
+# question marker ("Question 3.", "Q:") is strong enough evidence on its own,
+# so those dialects may be validated by content alone. A bare numbered list is
+# not -- a glossary of "1. Term - definition" entries would otherwise parse as
+# a Q&A set -- so it still requires real answer markers.
+Q_DIALECTS: list[Dialect] = [
+    Dialect("question_word",
+            re.compile(MD_PREFIX + r"Question\s*(\d+)\s*[.:)\-\u2013]\s*", re.IGNORECASE)),
+    Dialect("q_number",
+            re.compile(MD_PREFIX + r"Q\s*(\d+)\s*[.:)\-\u2013]\s*", re.IGNORECASE)),
+    Dialect("q_colon",
+            re.compile(MD_PREFIX + r"Q\s*[.:)\-\u2013]\s+", re.IGNORECASE)),
+    # "### What is the capital of India?" -- the heading IS the question and the
+    # prose beneath it is the answer. Common, and unparseable without this.
+    Dialect("heading_question",
+            re.compile(r"^\s{0,3}#{1,6}\s+(?=.*\?\s*$)", re.IGNORECASE),
+            marker_answers=False),
+    Dialect("bare_number",
+            re.compile(MD_PREFIX + r"(\d+)\s*[.)]\s+\S"),
+            allow_markerless=False),
 ]
 
 A_PATTERNS = [
@@ -47,7 +80,8 @@ def strip_md(text: str) -> str:
         out = new
     return out
 
-MIN_RUN = 3        # anchors needed before we believe a Q&A region has started
+MIN_RUN = 3        # anchors that make a Q&A region unambiguous
+MIN_RUN_SHORT = 1  # a very short document may hold only one or two pairs
 MAX_GAP = 40       # max lines between consecutive anchors inside that run
 
 
@@ -59,50 +93,103 @@ def _match_answer(text: str) -> re.Match[str] | None:
     return None
 
 
-def detect_dialect(lines: list[Line]) -> tuple[str, re.Pattern[str]] | None:
-    """Pick the question marker family this document actually uses.
+def _has_content_between(lines: list[Line], a: int, b: int) -> bool:
+    return any(lines[k].text.strip() for k in range(a + 1, b))
 
-    A family qualifies only if an answer marker appears between consecutive
-    question markers -- which is exactly what a table of contents lacks.
+
+def _marker_after(lines: list[Line], a: int, b: int) -> bool:
+    return any(_match_answer(lines[k].text) for k in range(a + 1, b))
+
+
+def _content_after(lines: list[Line], a: int, b: int) -> bool:
+    return _has_content_between(lines, a, b)
+
+
+def _validated_by(lines: list[Line], hits: list[int], probe) -> bool:
+    """Does `probe` find an answer after most of these questions?
+
+    The final question has no successor, so its window runs to end of document.
     """
-    best: tuple[int, str, re.Pattern[str]] | None = None
-    for name, pattern in Q_DIALECTS:
-        hits = [i for i, ln in enumerate(lines) if not ln.is_figure and pattern.match(ln.text)]
-        if len(hits) < MIN_RUN:
+    windows = list(zip(hits, hits[1:])) + [(hits[-1], len(lines))]
+    satisfied = sum(1 for a, b in windows if probe(lines, a, b))
+    return satisfied >= max(1, int(0.6 * len(windows)))
+
+
+def detect_dialect(lines: list[Line]) -> Dialect | None:
+    """Pick the question-marker family this document actually uses.
+
+    A family qualifies only if its questions are followed by something that
+    looks like an answer -- an answer marker for most dialects, or simply
+    content for the marker-less ones. A table of contents has neither, which is
+    what keeps it from being parsed as a Q&A region.
+
+    The required number of hits scales down for short documents: a two-question
+    document is legitimate and must not be discarded for failing a run-length
+    rule designed to guard against false positives in long ones.
+    """
+    minimum = MIN_RUN if len(lines) > 40 else MIN_RUN_SHORT
+    best: tuple[int, Dialect] | None = None
+
+    for dialect in Q_DIALECTS:
+        hits = [
+            i for i, ln in enumerate(lines)
+            if not ln.is_figure and dialect.pattern.match(ln.text)
+        ]
+        if len(hits) < minimum:
             continue
-        interleaved = 0
-        for a, b in zip(hits, hits[1:]):
-            if any(_match_answer(lines[k].text) for k in range(a + 1, b)):
-                interleaved += 1
-        # Require answers between most pairs, not just one lucky hit.
-        if interleaved < max(2, int(0.6 * (len(hits) - 1))):
+
+        # Answer markers are the strongest evidence, but their absence is not
+        # disqualifying: plenty of documents mark only their questions. Fall
+        # back to "is there content after each question", which a table of
+        # contents still fails because its entries have nothing between them.
+        ok = False
+        if dialect.marker_answers:
+            ok = _validated_by(lines, hits, _marker_after)
+        if not ok and dialect.allow_markerless:
+            ok = _validated_by(lines, hits, _content_after)
+
+        if not ok:
             continue
-        score = len(hits)
-        if best is None or score > best[0]:
-            best = (score, name, pattern)
+
+        if best is None or len(hits) > best[0]:
+            best = (len(hits), dialect)
         # Specific dialects win outright; don't let bare numbering outvote them.
-        if name != "bare_number":
+        if dialect.name != "bare_number":
             break
-    if best is None:
-        return None
-    return best[1], best[2]
+
+    return best[1] if best else None
 
 
-def find_qa_start(lines: list[Line], q_pattern: re.Pattern[str]) -> int | None:
+def find_qa_start(lines: list[Line], dialect: Dialect) -> int | None:
     """First line index of the Q&A region, or None if the doc has no Q&A."""
-    hits = [i for i, ln in enumerate(lines) if not ln.is_figure and q_pattern.match(ln.text)]
-    if len(hits) < MIN_RUN:
+    hits = [
+        i for i, ln in enumerate(lines)
+        if not ln.is_figure and dialect.pattern.match(ln.text)
+    ]
+    if not hits:
         return None
-    for pos in range(len(hits) - MIN_RUN + 1):
-        window = hits[pos: pos + MIN_RUN]
-        if all(b - a <= MAX_GAP for a, b in zip(window, window[1:])):
-            # Confirm at least one answer marker inside the run.
-            if any(_match_answer(lines[k].text) for k in range(window[0], window[-1])):
-                return window[0]
+
+    def _answered(start: int, end: int) -> bool:
+        if dialect.marker_answers and _marker_after(lines, start - 1, end):
+            return True
+        return dialect.allow_markerless and _has_content_between(lines, start, end)
+
+    # Prefer an unambiguous run of anchors.
+    if len(hits) >= MIN_RUN:
+        for pos in range(len(hits) - MIN_RUN + 1):
+            window = hits[pos: pos + MIN_RUN]
+            if all(b - a <= MAX_GAP for a, b in zip(window, window[1:])):
+                if _answered(window[0], window[-1]):
+                    return window[0]
+
+    # Short document: the dialect has already been validated, so the first
+    # anchor is the start provided an answer follows it.
+    if len(hits) <= MIN_RUN and _answered(hits[0], len(lines)):
+        return hits[0]
     return None
 
 
-def parse_pairs(lines: list[Line], q_pattern: re.Pattern[str]) -> list[QAPair]:
+def parse_pairs(lines: list[Line], dialect: Dialect) -> list[QAPair]:
     """Line-oriented state machine. Figure sentinels ride along as ordinary
     lines, so a figure inside an answer stays inside that answer."""
     pairs: list[QAPair] = []
@@ -115,11 +202,27 @@ def parse_pairs(lines: list[Line], q_pattern: re.Pattern[str]) -> list[QAPair]:
         nonlocal cur_q, cur_a, cur_num, mode
         if not cur_q:
             return
-        q_text = " ".join(l.text.strip() for l in cur_q if l.text.strip())
-        a_text = "\n".join(l.text.strip() for l in cur_a if l.text.strip())
-        page_set = sorted({l.page for l in cur_q + cur_a})
-        figs = [l.fig_id for l in cur_q + cur_a if l.fig_id]
+
         warnings: list[str] = []
+        q_lines, a_lines = cur_q, cur_a
+
+        if not a_lines and len(cur_q) > 1:
+            # No answer marker was found. The question is the marked line (and
+            # any continuation up to the first line ending in '?'); everything
+            # after it is the answer. Without this, a document that marks only
+            # its questions parses as N questions and zero answers.
+            split_at = 1
+            for idx, line in enumerate(cur_q):
+                if line.text.strip().endswith("?"):
+                    split_at = idx + 1
+                    break
+            q_lines, a_lines = cur_q[:split_at], cur_q[split_at:]
+            warnings.append("answer_inferred_no_marker")
+
+        q_text = " ".join(l.text.strip() for l in q_lines if l.text.strip())
+        a_text = "\n".join(l.text.strip() for l in a_lines if l.text.strip())
+        page_set = sorted({l.page for l in q_lines + a_lines})
+        figs = [l.fig_id for l in q_lines + a_lines if l.fig_id]
         if not a_text:
             warnings.append("empty_answer")
         pairs.append(QAPair(
@@ -135,7 +238,7 @@ def parse_pairs(lines: list[Line], q_pattern: re.Pattern[str]) -> list[QAPair]:
 
     for line in lines:
         if not line.is_figure:
-            q_match = q_pattern.match(line.text)
+            q_match = dialect.pattern.match(line.text)
             if q_match:
                 flush()
                 groups = q_match.groups()

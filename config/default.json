@@ -1,0 +1,57 @@
+{
+  "_comment": [
+    "Base configuration. Values of the form ${VAR} or ${VAR:-fallback} are",
+    "resolved from environment variables at load time -- in Azure Functions",
+    "those are Application Settings.",
+    "",
+    "NO SECRETS IN THIS FILE. The API key is referenced, never embedded, so",
+    "this file is safe to commit. In Azure, point AZURE_OPENAI_API_KEY at a",
+    "Key Vault reference, or better, set auth.mode to 'managed_identity' and",
+    "drop the key entirely.",
+    "",
+    "Environment overrides: config/<APP_ENV>.json is merged over this file."
+  ],
+
+  "azure_openai": {
+    "enabled": true,
+    "endpoint": "${AZURE_OPENAI_ENDPOINT}",
+    "deployment": "${AZURE_OPENAI_DEPLOYMENT:-gpt-5.4-mini}",
+    "api_version": "${AZURE_OPENAI_API_VERSION:-2024-10-21}",
+    "auth": {
+      "mode": "${AZURE_OPENAI_AUTH_MODE:-api_key}",
+      "api_key": "${AZURE_OPENAI_API_KEY:-}",
+      "managed_identity_client_id": "${AZURE_CLIENT_ID:-}",
+      "scope": "https://cognitiveservices.azure.com/.default"
+    },
+    "timeout_seconds": 60,
+    "max_retries": 3,
+    "batch_size": 20
+  },
+
+  "storage": {
+    "connection_string": "${AzureWebJobsStorage:-}",
+    "account_url": "${STORAGE_ACCOUNT_URL:-}",
+    "input_container": "${INPUT_CONTAINER:-extractions}",
+    "output_container": "${OUTPUT_CONTAINER:-chunks}",
+    "write_jsonl": true
+  },
+
+  "queue": {
+    "name": "${CHUNKING_QUEUE_NAME:-chunking-jobs}",
+    "connection": "AzureWebJobsStorage",
+    "max_dequeue_count": 5
+  },
+
+  "chunking": {
+    "inline_context": "reference",
+    "emit_context_chunks": true,
+    "use_llm": true,
+    "small_context_tokens": 1500,
+    "max_chunk_tokens": 1024
+  },
+
+  "logging": {
+    "level": "${LOG_LEVEL:-INFO}",
+    "log_chunk_preview": false
+  }
+}

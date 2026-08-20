@@ -513,6 +513,106 @@ check("doc context: figure tags balanced in full_text",
       len(FIG_OPEN_RE.findall(_fdc.full_text)) == len(FIG_CLOSE_RE.findall(_fdc.full_text)))
 
 
+# --- 15. Q&A-only documents, found by structure -------------------------------
+# Every chunk is exactly one pair, and the pairs are located from whatever
+# structure the document actually uses -- not from one assumed format.
+
+two_pairs = run_content(
+    "Question 1. What is the boiling point of water?\n\nAnswer. 100 degrees Celsius.\n\n"
+    "Question 2. And the freezing point?\n\nAnswer. 0 degrees Celsius.\n",
+    ["Question 1. What is the boiling point of water?\nAnswer. 100 degrees Celsius.\n"
+     "Question 2. And the freezing point?\nAnswer. 0 degrees Celsius."],
+    "two_pairs",
+)
+check("qa-only short: a 2-pair document is not discarded",
+      len(two_pairs.pairs) == 2, f"got {len(two_pairs.pairs)}")
+check("qa-only short: one chunk per pair, nothing else",
+      len(two_pairs.chunks) == 2 and all(c.type == "qa_pair" for c in two_pairs.chunks),
+      f"{len(two_pairs.chunks)} chunks: {[c.type for c in two_pairs.chunks]}")
+
+single = run_content(
+    "Q: What is the capital of Peru?\n\nA: Lima.\n",
+    ["Q: What is the capital of Peru?\nA: Lima."],
+    "single",
+)
+check("qa-only short: a single-pair document parses",
+      len(single.pairs) == 1, f"got {len(single.pairs)}")
+
+# Heading-as-question, no answer marker anywhere.
+heading_qa = run_content(
+    "### What is the capital of France?\n\n"
+    "Paris is the capital of France and its largest city.\n\n"
+    "### What currency does France use?\n\n"
+    "France uses the euro.\n\n"
+    "### What language is spoken there?\n\n"
+    "French is the official language.\n",
+    ["What is the capital of France?\nParis is the capital of France and its largest city.\n"
+     "What currency does France use?\nFrance uses the euro.\n"
+     "What language is spoken there?\nFrench is the official language."],
+    "heading_qa",
+)
+check("heading dialect: detected", heading_qa.dialect == "heading_question",
+      str(heading_qa.dialect))
+check("heading dialect: 3 pairs parsed", len(heading_qa.pairs) == 3,
+      f"got {len(heading_qa.pairs)}")
+check("heading dialect: question is the heading text",
+      heading_qa.pairs[0].question.strip() == "What is the capital of France?",
+      repr(heading_qa.pairs[0].question))
+check("heading dialect: prose beneath became the answer",
+      "Paris is the capital" in heading_qa.pairs[0].answer,
+      repr(heading_qa.pairs[0].answer[:60]))
+check("heading dialect: inferred answers are flagged, not silent",
+      all("answer_inferred_no_marker" in p.parse_warnings for p in heading_qa.pairs))
+check("heading dialect: one chunk per pair",
+      sum(1 for c in heading_qa.chunks if c.type == "qa_pair") == 3)
+
+# A marked question whose answer has no marker.
+no_marker = run_content(
+    "Question 1. What is photosynthesis?\n\n"
+    "It is the process by which plants convert light into chemical energy.\n\n"
+    "Question 2. Where does it occur?\n\n"
+    "Mainly in the chloroplasts of leaf cells.\n\n"
+    "Question 3. What gas is released?\n\n"
+    "Oxygen is released as a by-product.\n",
+    ["Question 1. What is photosynthesis?\n"
+     "It is the process by which plants convert light into chemical energy.\n"
+     "Question 2. Where does it occur?\nMainly in the chloroplasts of leaf cells.\n"
+     "Question 3. What gas is released?\nOxygen is released as a by-product."],
+    "no_marker",
+)
+check("no answer marker: 3 pairs parsed", len(no_marker.pairs) == 3,
+      f"got {len(no_marker.pairs)}")
+check("no answer marker: answer recovered from following prose",
+      "chemical energy" in no_marker.pairs[0].answer,
+      repr(no_marker.pairs[0].answer[:60]))
+check("no answer marker: question not polluted with the answer",
+      "chemical energy" not in no_marker.pairs[0].question,
+      repr(no_marker.pairs[0].question))
+
+# The TOC guard must still hold now that thresholds are looser.
+toc_only = run_content(
+    "# Handbook\n\nTable of Contents\n\n1. Overview .......... page 2\n\n"
+    "2. Methods ........... page 3\n\n3. Results ........... page 4\n\n"
+    "4. Discussion ........ page 5\n",
+    ["Handbook\nTable of Contents\n1. Overview .......... page 2\n"
+     "2. Methods ........... page 3\n3. Results ........... page 4\n"
+     "4. Discussion ........ page 5"],
+    "toc_only",
+)
+check("toc guard: a contents list alone yields no pairs",
+      len(toc_only.pairs) == 0, f"got {len(toc_only.pairs)}: "
+      f"{[p.question[:30] for p in toc_only.pairs]}")
+
+# Q&A-only documents emit no context chunks and no document context.
+for _name, _report in (("two_pairs", two_pairs), ("heading_qa", heading_qa),
+                       ("no_marker", no_marker)):
+    check(f"qa-only ({_name}): no context chunks emitted",
+          all(c.type == "qa_pair" for c in _report.chunks),
+          str([c.type for c in _report.chunks]))
+    check(f"qa-only ({_name}): context strategy is 'none'",
+          _report.context_strategy == "none", _report.context_strategy)
+
+
 # --- report -------------------------------------------------------------------
 width = max(len(name) for _s, name, _d in results)
 print("=" * (width + 30))

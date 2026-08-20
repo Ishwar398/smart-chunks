@@ -57,8 +57,64 @@ class OpenAIClient:
         return json.loads(response.choices[0].message.content or "{}")
 
 
-def get_client() -> LLMClient | None:
-    """Return a client, or None if the environment has no credentials."""
+class AzureOpenAIClient:
+    """Azure OpenAI. `model` is the DEPLOYMENT name, not the model name."""
+
+    def __init__(self, cfg) -> None:
+        from openai import AzureOpenAI  # lazy so the dep stays optional
+
+        kwargs = {
+            "azure_endpoint": cfg.endpoint,
+            "api_version": cfg.api_version,
+            "timeout": cfg.timeout_seconds,
+            "max_retries": cfg.max_retries,
+        }
+        if cfg.auth_mode == "managed_identity":
+            # No key exists to leak, and nothing to rotate.
+            from azure.identity import DefaultAzureCredential, get_bearer_token_provider
+
+            credential = DefaultAzureCredential(
+                managed_identity_client_id=cfg.managed_identity_client_id or None
+            )
+            kwargs["azure_ad_token_provider"] = get_bearer_token_provider(
+                credential, cfg.scope
+            )
+        else:
+            kwargs["api_key"] = cfg.api_key
+
+        self._client = AzureOpenAI(**kwargs)
+        self._model = cfg.deployment
+
+    def complete_json(self, system: str, user: str) -> dict:
+        response = self._client.chat.completions.create(
+            model=self._model,
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            response_format={"type": "json_object"},
+            temperature=0,
+        )
+        return json.loads(response.choices[0].message.content or "{}")
+
+
+def get_client(config=None) -> LLMClient | None:
+    """Return a client, or None if nothing is configured.
+
+    With an AppConfig, Azure OpenAI is used. Without one, falls back to plain
+    OPENAI_API_KEY so the CLI keeps working unchanged. Returning None is a
+    supported outcome, not an error: the pipeline degrades to its deterministic
+    path rather than failing the job.
+    """
+    if config is not None:
+        cfg = getattr(config, "azure_openai", config)
+        if not getattr(cfg, "configured", False):
+            return None
+        try:
+            return AzureOpenAIClient(cfg)
+        except Exception:
+            return None
+
     if not os.environ.get("OPENAI_API_KEY"):
         return None
     try:

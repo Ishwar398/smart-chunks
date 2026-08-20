@@ -1,0 +1,20 @@
+{
+  "IsEncrypted": false,
+  "Values": {
+    "FUNCTIONS_WORKER_RUNTIME": "python",
+    "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+
+    "APP_ENV": "local",
+    "LOG_LEVEL": "DEBUG",
+
+    "CHUNKING_QUEUE_NAME": "chunking-jobs",
+    "INPUT_CONTAINER": "extractions",
+    "OUTPUT_CONTAINER": "chunks",
+
+    "AZURE_OPENAI_ENDPOINT": "https://<your-resource>.openai.azure.com",
+    "AZURE_OPENAI_DEPLOYMENT": "gpt-5.4-mini",
+    "AZURE_OPENAI_API_VERSION": "2024-10-21",
+    "AZURE_OPENAI_AUTH_MODE": "api_key",
+    "AZURE_OPENAI_API_KEY": "<paste-your-key-here-locally-only>"
+  }
+}

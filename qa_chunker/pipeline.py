@@ -59,6 +59,7 @@ def chunk_document(
     use_llm: bool = True,
     emit_context_chunks: bool = True,
     inline_context: str = "reference",
+    config=None,
 ) -> ChunkingReport:
     """`inline_context` controls how the document-level context reaches a chunk.
 
@@ -103,16 +104,16 @@ def chunk_document(
     # 6. Work out which question-marker dialect this document uses. This is what
     #    stops a table of contents from being mistaken for the Q&A region.
     dialect = detect_dialect(lines)
-    dialect_name = dialect[0] if dialect else None
+    dialect_name = dialect.name if dialect else None
 
-    qa_start = find_qa_start(lines, dialect[1]) if dialect else None
+    qa_start = find_qa_start(lines, dialect) if dialect else None
     if qa_start is None:
         context_lines, qa_lines = lines, []
     else:
         context_lines, qa_lines = lines[:qa_start], lines[qa_start:]
 
     # 7. Parse pairs.
-    pairs = parse_pairs(qa_lines, dialect[1]) if dialect and qa_lines else []
+    pairs = parse_pairs(qa_lines, dialect) if dialect and qa_lines else []
     parse_problems = validate_pairs(pairs) if pairs else ["no Q&A region detected"]
 
     # 8. Context units. An empty context region (Q&A-only document) is not a
@@ -158,7 +159,7 @@ def chunk_document(
             links[pair.index] = []
 
     # 11. Enrich (the one genuinely LLM-shaped step).
-    client = get_client() if use_llm else None
+    client = get_client(config) if use_llm else None
     unit_titles = {u.unit_id: u.title for u in units}
     link_titles = {
         idx: [unit_titles.get(uid, "") for uid in uids]

@@ -193,7 +193,11 @@ def load_extraction(path: str | Path, doc_id: str | None = None) -> ExtractedDoc
     if not isinstance(content, str) or not content.strip():
         raise ExtractionFormatError(f"{p.name}: 'content' is missing or empty")
 
-    raw_pages = data.get("pages") or []
+    # `or []` would coerce a wrong-typed value (a dict, say) into an empty
+    # list and lose every page number without a word.
+    raw_pages = data.get("pages", [])
+    if raw_pages is None:
+        raw_pages = []
     if not isinstance(raw_pages, list):
         raise ExtractionFormatError(f"{p.name}: 'pages' must be a list")
 

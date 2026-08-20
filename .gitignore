@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.venv/
+out/
+local.settings.json
+sample_input.json
