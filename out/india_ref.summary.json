@@ -1,0 +1,13 @@
+{
+  "doc_id": "india_ref",
+  "pairs": 50,
+  "chunks": 63,
+  "context_strategy": "shared_card",
+  "dependency_counts": {
+    "self_sufficient": 20,
+    "content_dependent": 15,
+    "document_meta": 15
+  },
+  "parse_problems": [],
+  "corpus_problems": []
+}
