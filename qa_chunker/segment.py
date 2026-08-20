@@ -22,6 +22,9 @@ from .contracts import Line, QAPair
 MD_PREFIX = r"^\s{0,3}(?:#{1,6}\s+)?(?:>\s*)?(?:[-*+]\s+)?(?:\*{1,3}|_{1,3})?\s*"
 EMPHASIS = re.compile(r"^(?:\*{1,3}|_{1,3})|(?:\*{1,3}|_{1,3})$")
 
+MIN_RUN = 3        # anchors that make a Q&A region unambiguous
+MAX_GAP = 40       # max lines between consecutive anchors inside that run
+
 # A dialect is a question-marker family plus how its answers are delimited.
 #
 # `needs_answer_marker` is the important field. Most dialects are validated by
@@ -36,6 +39,7 @@ class Dialect:
     pattern: re.Pattern[str]
     marker_answers: bool = True      # answers may be introduced by "Answer."
     allow_markerless: bool = True    # prose alone may serve as the answer
+    min_hits: int = 1                # anchors needed before this dialect is believed
 
 
 # Ordered by specificity. Bare numbering is last and weakest on purpose.
@@ -54,12 +58,20 @@ Q_DIALECTS: list[Dialect] = [
             re.compile(MD_PREFIX + r"Q\s*[.:)\-\u2013]\s+", re.IGNORECASE)),
     # "### What is the capital of India?" -- the heading IS the question and the
     # prose beneath it is the answer. Common, and unparseable without this.
+    #
+    # min_hits=2 because a single heading ending in '?' is genuinely ambiguous:
+    # an ordinary report with one rhetorical section heading looks identical to
+    # a one-pair Q&A document, and nothing in the text separates them.
     Dialect("heading_question",
             re.compile(r"^\s{0,3}#{1,6}\s+(?=.*\?\s*$)", re.IGNORECASE),
-            marker_answers=False),
+            marker_answers=False,
+            min_hits=2),
+    # A bare numbered list is the weakest signal by far -- a table of contents
+    # matches it on every line -- so it needs a full run before it is believed.
     Dialect("bare_number",
             re.compile(MD_PREFIX + r"(\d+)\s*[.)]\s+\S"),
-            allow_markerless=False),
+            allow_markerless=False,
+            min_hits=MIN_RUN),
 ]
 
 A_PATTERNS = [
@@ -80,9 +92,6 @@ def strip_md(text: str) -> str:
         out = new
     return out
 
-MIN_RUN = 3        # anchors that make a Q&A region unambiguous
-MIN_RUN_SHORT = 1  # a very short document may hold only one or two pairs
-MAX_GAP = 40       # max lines between consecutive anchors inside that run
 
 
 def _match_answer(text: str) -> re.Match[str] | None:
@@ -123,11 +132,12 @@ def detect_dialect(lines: list[Line]) -> Dialect | None:
     content for the marker-less ones. A table of contents has neither, which is
     what keeps it from being parsed as a Q&A region.
 
-    The required number of hits scales down for short documents: a two-question
-    document is legitimate and must not be discarded for failing a run-length
-    rule designed to guard against false positives in long ones.
+    How many anchors are required is a property of the DIALECT, not of the
+    document. An explicit "Question 1." marker is strong evidence on its own; a
+    bare numbered line is not. Gating on document length instead was a bug: a
+    long document holding a single Q&A pair failed detection outright, and the
+    whole thing fell through to context sectioning with no pair emitted at all.
     """
-    minimum = MIN_RUN if len(lines) > 40 else MIN_RUN_SHORT
     best: tuple[int, Dialect] | None = None
 
     for dialect in Q_DIALECTS:
@@ -135,7 +145,7 @@ def detect_dialect(lines: list[Line]) -> Dialect | None:
             i for i, ln in enumerate(lines)
             if not ln.is_figure and dialect.pattern.match(ln.text)
         ]
-        if len(hits) < minimum:
+        if len(hits) < dialect.min_hits:
             continue
 
         # Answer markers are the strongest evidence, but their absence is not
@@ -174,7 +184,9 @@ def find_qa_start(lines: list[Line], dialect: Dialect) -> int | None:
             return True
         return dialect.allow_markerless and _has_content_between(lines, start, end)
 
-    # Prefer an unambiguous run of anchors.
+    # Prefer an unambiguous run of anchors: in a document that also has a
+    # context section, this is what keeps a stray early match from cutting the
+    # region short.
     if len(hits) >= MIN_RUN:
         for pos in range(len(hits) - MIN_RUN + 1):
             window = hits[pos: pos + MIN_RUN]
@@ -182,10 +194,13 @@ def find_qa_start(lines: list[Line], dialect: Dialect) -> int | None:
                 if _answered(window[0], window[-1]):
                     return window[0]
 
-    # Short document: the dialect has already been validated, so the first
-    # anchor is the start provided an answer follows it.
-    if len(hits) <= MIN_RUN and _answered(hits[0], len(lines)):
-        return hits[0]
+    # Otherwise fall back to the first anchor that is actually answered. The
+    # dialect has already been validated by this point, so anchors are trusted;
+    # returning None here would discard every pair in the document.
+    for pos, hit in enumerate(hits):
+        end = hits[pos + 1] if pos + 1 < len(hits) else len(lines)
+        if _answered(hit, end):
+            return hit
     return None
 
 

@@ -171,9 +171,18 @@ When no answer marker is found, the answer is recovered from the prose following
 the question and the pair is flagged `answer_inferred_no_marker` rather than
 silently emitting an empty answer.
 
-Short documents are handled: the run-length rule that guards against false
-positives in long documents is relaxed below 40 lines, so a one- or two-pair
-document is not discarded.
+**How many anchors a dialect needs is a property of the dialect, not of the
+document.** An explicit `Question 1.` marker is strong evidence on its own
+(`min_hits=1`); a bare numbered line is not (`min_hits=3`, for table-of-contents
+protection); a lone heading ending in `?` sits between the two (`min_hits=2`,
+because an ordinary report with one rhetorical section heading is
+indistinguishable from a one-pair Q&A document).
+
+This replaced an earlier rule that gated on document *length*, requiring 3+
+anchors once a document passed 40 lines. That was a bug: a long document holding
+a single Q&A pair failed detection outright, produced zero pairs, and fell
+through to context sectioning — a five-section document came back as six
+context chunks and no Q&A chunk at all.
 
 ## Azure Function (queue trigger)
 

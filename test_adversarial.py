@@ -613,6 +613,94 @@ for _name, _report in (("two_pairs", two_pairs), ("heading_qa", heading_qa),
           _report.context_strategy == "none", _report.context_strategy)
 
 
+# --- 16. A single Q&A pair in a LONG document ---------------------------------
+# Regression. Dialect detection used to require 3+ question anchors once a
+# document exceeded 40 lines, so a long document holding one pair failed
+# detection outright: zero pairs, and the whole document fell through to
+# context sectioning. A five-section document came back as six identical-looking
+# context chunks and no Q&A chunk at all.
+#
+# How many anchors a dialect needs is a property of the DIALECT (marker
+# strength), never of the document's length.
+
+def _long_single_pair(sections: int, lines_each: int = 8) -> str:
+    parts = [
+        "# India FAQ",
+        "Question 1. What is the capital of India?",
+        "Answer. New Delhi is the capital of India.",
+    ]
+    for name in ["Seat of government", "History", "Geography", "Administration", "Notes"][:sections]:
+        parts.append(f"## {name}")
+        parts.extend(f"Line {i} about {name.lower()}." for i in range(lines_each))
+    return "\n\n".join(parts) + "\n"
+
+
+long_one = run_content(
+    _long_single_pair(5),
+    ["India FAQ Question 1. What is the capital of India? Answer. New Delhi is the capital."],
+    "long_one",
+)
+check("long single pair: the pair is found", len(long_one.pairs) == 1,
+      f"got {len(long_one.pairs)} pairs, dialect={long_one.dialect}")
+check("long single pair: exactly one chunk, not six",
+      len(long_one.chunks) == 1, f"got {len(long_one.chunks)}: "
+      f"{[c.type for c in long_one.chunks]}")
+check("long single pair: that chunk is the Q&A pair",
+      long_one.chunks[0].type == "qa_pair", long_one.chunks[0].type)
+check("long single pair: no context chunks emitted",
+      not any(c.type == "context_unit" for c in long_one.chunks))
+check("long single pair: no duplicate chunk text",
+      len({c.embedding_text for c in long_one.chunks}) == len(long_one.chunks))
+
+# Detection must not depend on how long the document is.
+_by_length = {}
+for _sections in (1, 3, 5):
+    for _lines in (2, 8, 30):
+        _r = run_content(
+            _long_single_pair(_sections, _lines),
+            ["India FAQ Question 1. What is the capital of India? Answer. New Delhi."],
+            f"len_{_sections}_{_lines}",
+        )
+        _by_length[(_sections, _lines)] = (len(_r.pairs), len(_r.chunks))
+check("long single pair: result is independent of document length",
+      set(_by_length.values()) == {(1, 1)}, str(_by_length))
+
+# The same must hold for the Q:/A: dialect.
+long_qcolon = run_content(
+    "# FAQ\n\nQ: What is the capital of India?\n\nA: New Delhi.\n\n"
+    + "\n\n".join(f"## S{i}\n\nBody line {i} with some detail." for i in range(12)),
+    ["FAQ Q: What is the capital of India? A: New Delhi."],
+    "long_qcolon",
+)
+check("long single pair: holds for the Q:/A: dialect",
+      len(long_qcolon.pairs) == 1 and len(long_qcolon.chunks) == 1,
+      f"pairs={len(long_qcolon.pairs)} chunks={len(long_qcolon.chunks)}")
+
+# ...and the guards that the relaxed thresholds could have weakened must hold.
+long_toc = run_content(
+    "# Handbook\n\n## Table of Contents\n\n"
+    + "\n\n".join(f"{i}. Section {i} .......... page {i + 1}" for i in range(1, 9))
+    + "\n\n## Body\n\n"
+    + "\n\n".join(f"Body paragraph {i} of the handbook." for i in range(20)),
+    ["Handbook Table of Contents 1. Section 1 .......... page 2"],
+    "long_toc",
+)
+check("long doc: a contents list still yields no pairs",
+      len(long_toc.pairs) == 0,
+      f"got {len(long_toc.pairs)}: {[p.question[:28] for p in long_toc.pairs]}")
+
+rhetorical = run_content(
+    "# Annual Report\n\n## Overview\n\nRevenue grew this year.\n\n"
+    "## Why does this matter?\n\nBecause margins improved across every region.\n\n"
+    "## Outlook\n\nWe expect steady growth.\n",
+    ["Annual Report Overview Revenue grew this year."],
+    "rhetorical",
+)
+check("long doc: one rhetorical heading is not treated as a Q&A document",
+      len(rhetorical.pairs) == 0,
+      f"got {len(rhetorical.pairs)}: {[p.question[:34] for p in rhetorical.pairs]}")
+
+
 # --- report -------------------------------------------------------------------
 width = max(len(name) for _s, name, _d in results)
 print("=" * (width + 30))
